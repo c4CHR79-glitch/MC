@@ -3,18 +3,85 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mini Minecraft</title>
-  <link rel="stylesheet" href="styles.css">
-  <script type="importmap">
-    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js" } }
-  </script>
+  <title>Mini Minecraft — monde voxel</title>
+  <style>
+    *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:system-ui,Arial,sans-serif;background:#111}canvas{display:block;image-rendering:pixelated}
+    #hud{position:fixed;inset:0;pointer-events:none;color:#fff;text-shadow:1px 2px 3px #000}
+    #help{position:absolute;top:12px;left:12px;background:#111b;padding:10px 12px;border-radius:6px;line-height:1.55;font-size:13px}
+    #crosshair{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px}
+    #status{position:absolute;top:12px;right:12px;background:#111b;padding:8px 11px;border-radius:6px;font-size:13px}
+    #hotbar{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);display:flex;gap:4px;padding:5px;background:#222b;border:2px solid #ffffff88;border-radius:6px;pointer-events:auto}
+    .slot{width:54px;height:54px;position:relative;display:grid;place-items:center;border:2px solid #888;background:#555b;color:white}.slot.selected{border:3px solid white;background:#888b}.swatch{width:27px;height:27px;border:1px solid #111;image-rendering:pixelated}.num{position:absolute;top:1px;left:4px;font-size:10px}.count{position:absolute;right:3px;bottom:1px;font-size:13px;text-shadow:1px 1px #000}
+    #overlay{position:fixed;z-index:5;inset:0;display:grid;place-items:center;background:linear-gradient(#10243bbd,#09111add);color:white}.panel{width:min(440px,calc(100vw - 32px));padding:28px;background:#18232bf2;border:2px solid #aeb8c2;border-radius:10px;box-shadow:0 12px 50px #0009;text-align:center}.panel h1{margin:0 0 8px;font-size:32px}.panel p{line-height:1.55;color:#d8e0e7}.panel button{border:2px solid #d5e0e9;border-radius:5px;background:#639b42;color:white;padding:12px 28px;font-size:17px;font-weight:bold;cursor:pointer}.panel button:hover{background:#78b24f}.small{font-size:12px!important;color:#aab8c5!important}
+    #notice{position:fixed;left:50%;top:18%;transform:translateX(-50%);color:white;background:#111c;padding:8px 14px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:3}
+  </style>
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js"}}</script>
 </head>
 <body>
-  <div id="help">Clique pour jouer · ZQSD/WASD · Espace · Souris<br>Clic gauche: miner · Clic droit: poser · 1 à 6: blocs</div>
-  <div id="crosshair">+</div>
-  <div id="hotbar"></div>
-  <div id="chat"><div id="messages"></div><input id="chatInput" maxlength="200" placeholder="Appuyez sur T pour écrire..."></div>
-  <div id="damage"></div>
-  <script type="module" src="game.js"></script>
+  <div id="hud" hidden><div id="help">ZQSD / WASD : bouger · Souris : regarder<br>Espace : sauter · Échap : libérer la souris<br>Clic gauche : miner · Clic droit : poser<br>1–6 / molette : choisir un bloc · P : sauvegarder</div><div id="status">Chargement du monde…</div><div id="crosshair">+</div><div id="hotbar"></div></div>
+  <div id="notice"></div>
+  <div id="overlay"><div class="panel"><h1>Mini monde voxel</h1><p>Explore un terrain généré à l’infini, récolte et place des blocs. Ta progression est sauvegardée automatiquement dans ce navigateur.</p><button id="play">Jouer</button><p class="small">Un seul fichier HTML · Three.js est chargé depuis un CDN (connexion Internet requise).</p><p class="small">ZQSD/WASD pour bouger · souris pour regarder · Échap pour mettre en pause</p></div></div>
+  <script type="module">
+    import * as THREE from 'three';
+
+    const SAVE_KEY='mini-voxel-world-v1', CHUNK=16, VIEW=1, REACH=6;
+    const palette={grass:'#63a745',dirt:'#80502d',stone:'#858585',wood:'#80552c',leaves:'#397d35',sand:'#d9c27a'};
+    const types=Object.keys(palette), inv=Object.fromEntries(types.map((t,i)=>[t,[40,20,20,10,10,20][i]]));
+    let saved={edits:{},inventory:null};
+    try{saved=JSON.parse(localStorage.getItem(SAVE_KEY))||saved;if(saved.inventory)Object.assign(inv,saved.inventory)}catch{saved={edits:{},inventory:null}}
+    const edits=saved.edits||{};
+    const scene=new THREE.Scene(); scene.background=new THREE.Color(0x87ceeb); scene.fog=new THREE.Fog(0x87ceeb,34,78);
+    const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,120);
+    const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;document.body.appendChild(renderer.domElement);
+    scene.add(new THREE.HemisphereLight(0xdff3ff,0x59613a,1.8));
+    const sun=new THREE.DirectionalLight(0xfff0cc,2.1);sun.position.set(-20,30,10);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);scene.add(sun);
+    const mats={};
+    function makeMat(color,spots=[]){const c=document.createElement('canvas');c.width=c.height=16;const x=c.getContext('2d');x.fillStyle=color;x.fillRect(0,0,16,16);for(let i=0;i<38;i++){x.fillStyle=spots[i%spots.length]||color;x.fillRect(Math.random()*16|0,Math.random()*16|0,1,1)}const tx=new THREE.CanvasTexture(c);tx.magFilter=THREE.NearestFilter;tx.minFilter=THREE.NearestFilter;return new THREE.MeshLambertMaterial({map:tx})}
+    mats.grass=[makeMat('#80502d',['#704326','#966239']),makeMat('#80502d',['#704326','#966239']),makeMat('#63a745',['#4c9137','#7bbd4e']),makeMat('#80502d',['#704326','#966239']),makeMat('#80502d',['#704326','#966239','#63a745']),makeMat('#80502d',['#704326','#966239','#63a745'])];
+    mats.dirt=makeMat('#80502d',['#704326','#966239','#754a2a']);mats.stone=makeMat('#858585',['#707070','#999999','#777777']);mats.wood=makeMat('#80552c',['#684321','#996b39']);mats.leaves=makeMat('#397d35',['#28652b','#4d963e']);mats.sand=makeMat('#d9c27a',['#c9b268','#ead48d']);
+    const cube=new THREE.BoxGeometry(1,1,1), blocks=new Map(), chunks=new Map();
+    const k=(x,y,z)=>`${x},${y},${z}`, floorDiv=(n,d)=>Math.floor(n/d), parseKey=s=>s.split(',').map(Number);
+    function hash(x,z){let n=Math.imul(x,374761393)+Math.imul(z,668265263);n=Math.imul(n^(n>>>13),1274126177);return ((n^(n>>>16))>>>0)/4294967295}
+    const smooth=t=>t*t*(3-2*t);
+    function noise(x,z,scale){const gx=x/scale,gz=z/scale,ix=Math.floor(gx),iz=Math.floor(gz),fx=smooth(gx-ix),fz=smooth(gz-iz);const a=hash(ix,iz),b=hash(ix+1,iz),c=hash(ix,iz+1),d=hash(ix+1,iz+1);return (a+(b-a)*fx)*(1-fz)+(c+(d-c)*fx)*fz}
+    function heightAt(x,z){return Math.floor(2+noise(x,z,28)*8+noise(x+150,z-90,9)*2)}
+    function treeAt(x,z){return hash(x,z)>.982}
+    function baseType(x,y,z,h){if(y===h)return h<=2?'sand':'grass';return y<h-3?'stone':(h<=2?'sand':'dirt')}
+    function blockMaterial(type){return type==='grass'?mats.grass:(mats[type]||mats.dirt)}
+    function addBlock(x,y,z,type,chunkId){const id=k(x,y,z);if(blocks.has(id))return;const mesh=new THREE.Mesh(cube,blockMaterial(type));mesh.position.set(x,y,z);mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData={type,chunkId};scene.add(mesh);blocks.set(id,mesh);if(chunks.has(chunkId))chunks.get(chunkId).add(id)}
+    function removeMesh(id){const m=blocks.get(id);if(m){scene.remove(m);blocks.delete(id);const c=chunks.get(m.userData.chunkId);if(c)c.delete(id)}}
+    function applyEdit(id){if(!(id in edits))return;const [x,y,z]=parseKey(id);removeMesh(id);if(edits[id])addBlock(x,y,z,edits[id],`${floorDiv(x,CHUNK)},${floorDiv(z,CHUNK)}`)}
+    function loadChunk(cx,cz){const cid=`${cx},${cz}`;if(chunks.has(cid))return;chunks.set(cid,new Set());const x0=cx*CHUNK,z0=cz*CHUNK;
+      for(let x=x0;x<x0+CHUNK;x++)for(let z=z0;z<z0+CHUNK;z++){const h=heightAt(x,z);for(let y=-2;y<=h;y++)addBlock(x,y,z,baseType(x,y,z,h),cid);
+        if(treeAt(x,z)&&h>2){for(let y=1;y<=4;y++)addBlock(x,h+y,z,'wood',cid);for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)for(let dy=3;dy<=5;dy++)if(Math.abs(dx)+Math.abs(dz)+Math.abs(dy-4)<5)addBlock(x+dx,h+dy,z+dz,'leaves',`${floorDiv(x+dx,CHUNK)},${floorDiv(z+dz,CHUNK)}`)}
+      }
+      for(const id of Object.keys(edits)){const [x,y,z]=parseKey(id);if(floorDiv(x,CHUNK)===cx&&floorDiv(z,CHUNK)===cz)applyEdit(id)}
+    }
+    function updateChunks(){const cx=floorDiv(Math.floor(player.x),CHUNK),cz=floorDiv(Math.floor(player.z),CHUNK);for(let x=cx-VIEW;x<=cx+VIEW;x++)for(let z=cz-VIEW;z<=cz+VIEW;z++)loadChunk(x,z);for(const [id,set] of chunks){const [x,z]=id.split(',').map(Number);if(Math.abs(x-cx)>VIEW+1||Math.abs(z-cz)>VIEW+1){for(const bid of [...set])removeMesh(bid);chunks.delete(id)}}}
+    const waterMat=new THREE.MeshLambertMaterial({color:0x3984d8,transparent:true,opacity:.72});
+    // Mer visuel instanciée simplement dans la zone de départ; le terrain reste généré par chunks.
+    for(let x=-24;x<=24;x++)for(let z=-24;z<=24;z++)if(heightAt(x,z)<=1){const w=new THREE.Mesh(cube,waterMat);w.position.set(x,1.35,z);w.scale.y=.7;scene.add(w)}
+
+    const player={x:0,z:0,y:heightAt(0,0)+.5,vy:0,r:.3,h:1.8,ground:false};let yaw=0,pitch=0,started=false,paused=false;const keys=new Set();
+    const hud=document.querySelector('#hud'),overlay=document.querySelector('#overlay'),status=document.querySelector('#status'),notice=document.querySelector('#notice');
+    const hotbar=document.querySelector('#hotbar');types.forEach((t,i)=>{const s=document.createElement('div');s.className='slot';s.innerHTML=`<span class="num">${i+1}</span><span class="swatch" style="background:${palette[t]}"></span><span class="count"></span>`;s.title=t;hotbar.append(s)});let selected=0;
+    function updateBar(){[...hotbar.children].forEach((s,i)=>{s.classList.toggle('selected',i===selected);s.querySelector('.count').textContent=inv[types[i]]||0})}updateBar();
+    let noticeTimer;function say(t){notice.textContent=t;notice.style.opacity=1;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>notice.style.opacity=0,1800)}
+    function save(){try{localStorage.setItem(SAVE_KEY,JSON.stringify({edits,inventory:inv,player:{x:player.x,y:player.y,z:player.z}}));say('Partie sauvegardée')}catch{say('Sauvegarde impossible : stockage plein')}}
+    function collides(x,y,z){const minX=Math.floor(x-player.r+.5),maxX=Math.floor(x+player.r+.5),minY=Math.floor(y+.5),maxY=Math.floor(y+player.h-.01+.5),minZ=Math.floor(z-player.r+.5),maxZ=Math.floor(z+player.r+.5);for(let bx=minX;bx<=maxX;bx++)for(let by=minY;by<=maxY;by++)for(let bz=minZ;bz<=maxZ;bz++)if(blocks.has(k(bx,by,bz)))return true;return false}
+    function move(dx,dy,dz){if(!collides(player.x+dx,player.y,player.z))player.x+=dx;if(!collides(player.x,player.y,player.z+dz))player.z+=dz;const ny=player.y+dy;if(!collides(player.x,ny,player.z)){player.y=ny;player.ground=false}else{if(dy<0)player.ground=true;player.vy=0}}
+    const edge=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03,1.03,1.03)),new THREE.LineBasicMaterial({color:0xffffff}));edge.visible=false;scene.add(edge);const ray=new THREE.Raycaster();ray.far=REACH;
+    function target(){ray.setFromCamera(new THREE.Vector2(0,0),camera);return ray.intersectObjects([...blocks.values()],false)[0]||null}
+    function saveEdit(x,y,z,value){edits[k(x,y,z)]=value;try{localStorage.setItem(SAVE_KEY,JSON.stringify({edits,inventory:inv,player:{x:player.x,y:player.y,z:player.z}}))}catch{say('Stockage local plein')}}
+    function mineOrPlace(button){const hit=target();if(!hit)return;const p=hit.object.position;if(button===0){const t=hit.object.userData.type;removeMesh(k(p.x,p.y,p.z));saveEdit(p.x,p.y,p.z,null);inv[t]=(inv[t]||0)+1;updateBar();return}const type=types[selected];if((inv[type]||0)<1)return;const n=hit.face.normal.clone().transformDirection(hit.object.matrixWorld).round(),x=p.x+n.x,y=p.y+n.y,z=p.z+n.z;if(collides(player.x,player.y,player.z)&&Math.abs(player.x-x)<player.r+.5&&Math.abs(player.z-z)<player.r+.5)return;if(blocks.has(k(x,y,z)))return;const cid=`${floorDiv(x,CHUNK)},${floorDiv(z,CHUNK)}`;if(!chunks.has(cid))loadChunk(...cid.split(',').map(Number));addBlock(x,y,z,type,cid);saveEdit(x,y,z,type);inv[type]--;updateBar()}
+    function start(){started=true;paused=false;overlay.style.display='none';hud.hidden=false;renderer.domElement.requestPointerLock?.();updateChunks()}
+    document.querySelector('#play').addEventListener('click',start);
+    document.addEventListener('pointerlockchange',()=>{if(started&&!document.pointerLockElement){paused=true;overlay.style.display='grid';document.querySelector('.panel h1').textContent='Partie en pause';document.querySelector('.panel p').textContent='Ta progression est sauvegardée automatiquement.';document.querySelector('#play').textContent='Reprendre'}});
+    renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());renderer.domElement.addEventListener('mousedown',e=>{if(!started)return;if(document.pointerLockElement!==renderer.domElement){renderer.domElement.requestPointerLock?.();return}if(e.button===0||e.button===2)mineOrPlace(e.button)});
+    document.addEventListener('keydown',e=>{if(!started)return;if(e.code==='Space')e.preventDefault();keys.add(e.code);if(/^Digit[1-6]$/.test(e.code)){selected=Number(e.code.slice(-1))-1;updateBar()}if(e.code==='KeyP')save();if(e.code==='Escape'&&document.pointerLockElement)document.exitPointerLock()});document.addEventListener('keyup',e=>keys.delete(e.code));document.addEventListener('mousemove',e=>{if(document.pointerLockElement!==renderer.domElement)return;yaw-=e.movementX*.002;pitch=THREE.MathUtils.clamp(pitch-e.movementY*.002,-1.54,1.54)});window.addEventListener('wheel',e=>{selected=(selected+(e.deltaY>0?1:types.length-1))%types.length;updateBar()});window.addEventListener('beforeunload',()=>{try{localStorage.setItem(SAVE_KEY,JSON.stringify({edits,inventory:inv,player:{x:player.x,y:player.y,z:player.z}}))}catch{}});
+    let last=performance.now(),worldTime=.28,chunkTimer=0;
+    function frame(now){requestAnimationFrame(frame);const dt=Math.min((now-last)/1000,.05);last=now;if(started&&document.pointerLockElement===renderer.domElement){let f=0,r=0;if(keys.has('KeyW')||keys.has('KeyZ'))f++;if(keys.has('KeyS'))f--;if(keys.has('KeyD'))r++;if(keys.has('KeyA')||keys.has('KeyQ'))r--;const len=Math.hypot(f,r)||1;f/=len;r/=len;const speed=5;move((r*Math.cos(yaw)-f*Math.sin(yaw))*speed*dt,0,(-r*Math.sin(yaw)-f*Math.cos(yaw))*speed*dt);if(keys.has('Space')&&player.ground){player.vy=7;player.ground=false}player.vy-=20*dt;move(0,player.vy*dt,0);camera.rotation.order='YXZ';camera.rotation.y=yaw;camera.rotation.x=pitch;camera.position.set(player.x,player.y+1.6,player.z);chunkTimer+=dt;if(chunkTimer>.3){updateChunks();chunkTimer=0}worldTime=(worldTime+dt*.002)%1;const a=worldTime*Math.PI*2,day=THREE.MathUtils.clamp(Math.sin(a)*.8+.28,.08,1);sun.position.set(Math.cos(a)*35,Math.sin(a)*35,10);sun.intensity=day*2;scene.background.setRGB(.05+.48*day,.08+.64*day,.14+.78*day);scene.fog.color.copy(scene.background);const h=target();edge.visible=!!h;if(h)edge.position.copy(h.object.position);status.textContent=`X ${Math.floor(player.x)} · Z ${Math.floor(player.z)} · ${blocks.size.toLocaleString('fr-FR')} blocs chargés`}renderer.render(scene,camera)}requestAnimationFrame(frame);
+    addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+  </script>
 </body>
 </html>
